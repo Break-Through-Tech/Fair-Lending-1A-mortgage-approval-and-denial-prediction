@@ -1,1 +1,10 @@
-
+__pycache__/
+*.py[cod]
+.venv/
+.ipynb_checkpoints/
+.DS_Store
+data/raw/
+data/*.csv
+data/*.zip
+artifacts/
+reports_smoke/
