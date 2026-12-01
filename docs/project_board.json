@@ -1,0 +1,72 @@
+{
+  "title": "Fair Lending 1A: Project Milestones",
+  "repository": "Break-Through-Tech/Fair-Lending-1A-mortgage-approval-and-denial-prediction",
+  "items": [
+    {
+      "milestone": "September",
+      "title": "Download and document HMDA data",
+      "status": "Done",
+      "body": "2015 Kaggle dataset, source metadata, fingerprints, EDA notebook."
+    },
+    {
+      "milestone": "September",
+      "title": "Complete EDA and target definition",
+      "status": "Done",
+      "body": "Distributions, missingness, class imbalance, standard approval/denial population."
+    },
+    {
+      "milestone": "September",
+      "title": "Implement leakage-safe preprocessing and baseline",
+      "status": "Done",
+      "body": "Training-fold imputation, categorical encoding, logistic baseline, explicit feature allowlist."
+    },
+    {
+      "milestone": "October",
+      "title": "Compare and tune candidate models",
+      "status": "Done",
+      "body": "Dummy, logistic regression, decision tree, random forest, histogram boosting; training-only CV."
+    },
+    {
+      "milestone": "October",
+      "title": "Add lender identity with cross-fitted encoding",
+      "status": "Done",
+      "body": "Known-at-application lender identity; unknown-lender prior; guard tests."
+    },
+    {
+      "milestone": "October",
+      "title": "Audit demographic disparities and interpretation",
+      "status": "Done",
+      "body": "Race/sex/ethnicity/income group rates, demographic parity, equalized odds, permutation importance."
+    },
+    {
+      "milestone": "November",
+      "title": "Confirm the AUC target on independent temporal data",
+      "status": "Done",
+      "body": "Frozen 2015-trained model achieved ROC-AUC 0.81355 on separate 2016 New York records. No 2016 labels used for selection. Unseen-lender performance remains weaker and is documented."
+    },
+    {
+      "milestone": "November",
+      "title": "Complete reproducible report and inference handoff",
+      "status": "Done",
+      "body": "README integration, pinned environment, notebook outputs, model card, CLI, tests, CI."
+    },
+    {
+      "milestone": "November",
+      "title": "Prepare final presentation with speaker notes",
+      "status": "Done",
+      "body": "Complete editable charts, evaluation, audit findings, limitations, recommendations."
+    },
+    {
+      "milestone": "November",
+      "title": "Review and merge final handoff PR",
+      "status": "Todo",
+      "body": "Team reviews the concrete changes before merging into regression-model."
+    },
+    {
+      "milestone": "November",
+      "title": "Rehearse and deliver the final presentation",
+      "status": "Todo",
+      "body": "Human task: team verifies presenter ownership, rehearses the talk, and delivers it to the advisor/audience. Do not mark delivered until it occurs."
+    }
+  ]
+}

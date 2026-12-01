@@ -11,7 +11,7 @@ from fair_lending.data import prepare_features
 
 def predict_csv(model_path, input_path, output_path):
     bundle = joblib.load(model_path)
-    raw = pd.read_csv(input_path, low_memory=False)
+    raw = pd.read_csv(input_path, dtype={"respondent_id": "string"}, low_memory=False)
     probabilities = bundle["pipeline"].predict_proba(prepare_features(raw))[:, 1]
     output = pd.DataFrame({
         "row_number": range(len(raw)),

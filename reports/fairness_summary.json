@@ -1,8 +1,8 @@
 {
   "race": {
-    "demographic_parity_difference": 0.3513210456233794,
-    "demographic_parity_ratio": 0.47336905137094226,
-    "equalized_odds_difference": 0.2587994834611592,
+    "demographic_parity_difference": 0.31170302587360543,
+    "demographic_parity_ratio": 0.525975756130116,
+    "equalized_odds_difference": 0.21823984154822051,
     "eligible_dp_groups": 5,
     "eligible_eo_groups": 5,
     "excluded_dp_groups": [
@@ -15,9 +15,9 @@
     ]
   },
   "sex": {
-    "demographic_parity_difference": 0.038846806244714704,
-    "demographic_parity_ratio": 0.9369801728628939,
-    "equalized_odds_difference": 0.03512460059679451,
+    "demographic_parity_difference": 0.0479289232464396,
+    "demographic_parity_ratio": 0.9243542583627837,
+    "equalized_odds_difference": 0.04243954090292401,
     "eligible_dp_groups": 2,
     "eligible_eo_groups": 2,
     "excluded_dp_groups": [
@@ -30,9 +30,9 @@
     ]
   },
   "ethnicity": {
-    "demographic_parity_difference": 0.11350880404690145,
-    "demographic_parity_ratio": 0.8152126402627055,
-    "equalized_odds_difference": 0.08968684197000337,
+    "demographic_parity_difference": 0.11648641208194954,
+    "demographic_parity_ratio": 0.8150668183631453,
+    "equalized_odds_difference": 0.08343722674571269,
     "eligible_dp_groups": 2,
     "eligible_eo_groups": 2,
     "excluded_dp_groups": [
@@ -45,9 +45,9 @@
     ]
   },
   "income_band": {
-    "demographic_parity_difference": 0.34924793384173974,
-    "demographic_parity_ratio": 0.5384097131215273,
-    "equalized_odds_difference": 0.3409019259805361,
+    "demographic_parity_difference": 0.3234030817394329,
+    "demographic_parity_ratio": 0.5641733265069574,
+    "equalized_odds_difference": 0.2756357948157272,
     "eligible_dp_groups": 4,
     "eligible_eo_groups": 4,
     "excluded_dp_groups": [

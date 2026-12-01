@@ -24,7 +24,7 @@ from sklearn.metrics import ConfusionMatrixDisplay, PrecisionRecallDisplay, RocC
 from sklearn.model_selection import RandomizedSearchCV, StratifiedKFold, train_test_split
 from threadpoolctl import threadpool_limits
 
-from fair_lending.data import CATEGORICAL_FEATURES, FEATURES, NUMERIC_FEATURES, load_study, resolve_data_path
+from fair_lending.data import CATEGORICAL_FEATURES, FEATURES, NUMERIC_FEATURES, LENDER_FEATURES, load_study, resolve_data_path, resolve_temporal_path
 from fair_lending.fairness import audit_groups, classification_metrics
 from fair_lending.modeling import make_candidates
 
@@ -57,7 +57,16 @@ def save_json(path, content):
     Path(path).write_text(json.dumps(content, indent=2, allow_nan=False) + "\n", encoding="utf-8")
 
 
-def make_figures(output, comparison, target, probabilities, metrics, group_table, importance):
+def validate_temporal_dataset(training_metadata, external_metadata):
+    if external_metadata["csv_sha256"] == training_metadata["csv_sha256"]:
+        raise ValueError("Temporal evaluation must use a separate dataset")
+    if training_metadata.get("years") != [2015] or external_metadata.get("years") != [2016]:
+        raise ValueError("This frozen study requires 2015 training data and independently verified 2016 evaluation data")
+    if training_metadata.get("states") != ["NY"] or external_metadata.get("states") != ["NY"]:
+        raise ValueError("This study requires independently verified New York records in both years")
+
+
+def make_figures(output, comparison, target, probabilities, metrics, group_table, importance, evaluation_label="2015 historical holdout (previously reviewed)"):
     figures = output / "figures"
     figures.mkdir(parents=True, exist_ok=True)
     plt.rcParams.update({"font.size": 10, "figure.dpi": 120})
@@ -68,7 +77,7 @@ def make_figures(output, comparison, target, probabilities, metrics, group_table
     PrecisionRecallDisplay.from_predictions(target, probabilities, ax=axes[1], name="Approval")
     axes[1].axhline(np.mean(target), linestyle="--", color="gray", label="Approval prevalence")
     axes[1].legend(loc="lower left")
-    figure.suptitle("Held-out test performance against historical decisions")
+    figure.suptitle(evaluation_label + " performance")
     figure.tight_layout()
     figure.savefig(figures / "test_performance.png", bbox_inches="tight")
     plt.close(figure)
@@ -76,7 +85,7 @@ def make_figures(output, comparison, target, probabilities, metrics, group_table
     ConfusionMatrixDisplay(np.array(metrics["confusion_matrix"]), display_labels=["Denied", "Approved"]).plot(
         ax=axis, cmap="Blues", colorbar=False, values_format="d",
     )
-    axis.set_title(f"Test predictions at threshold {metrics['threshold']:.2f}")
+    axis.set_title(f"{evaluation_label}\nThreshold {metrics['threshold']:.2f}")
     figure.tight_layout()
     figure.savefig(figures / "confusion_matrix.png", bbox_inches="tight")
     plt.close(figure)
@@ -100,7 +109,7 @@ def make_figures(output, comparison, target, probabilities, metrics, group_table
         axis.set(yticks=positions, yticklabels=labels, xlim=(0, 1), title=attribute.replace("_", " ").title())
         axis.invert_yaxis()
         axis.legend(fontsize=7, loc="lower right")
-    figure.suptitle("Descriptive test group rates (known groups, n ≥ 100)")
+    figure.suptitle(evaluation_label + ": group rates (known groups, n ≥ 100)")
     figure.tight_layout()
     figure.savefig(figures / "fairness_groups.png", bbox_inches="tight")
     plt.close(figure)
@@ -118,183 +127,161 @@ def format_value(value):
 
 
 def write_report(output, result, comparison, importance, fairness):
-    data, test = result["dataset"], result["test_metrics"]
-    lines = [
-        "# Mortgage Approval & Denial Prediction: Results and Bias Audit", "",
-        "This study predicts **historical lending decisions**, not whether an applicant is creditworthy. "
-        "It is a research analysis of New York's 2015 HMDA records, not a lending decision system.", "",
-        "## Executive findings", "",
-        f"- Selected model: **{result['selected_model']}**, chosen by validation ROC-AUC.",
-        f"- Held-out test ROC-AUC: **{test['roc_auc']:.3f}**. The project's ≥0.80 target was **"
-        + ("met" if test["roc_auc"] >= 0.80 else "not met") + "** after removing outcome leakage.",
-        f"- Test accuracy: **{test['accuracy']:.1%}**; balanced accuracy: **{test['balanced_accuracy']:.1%}**; "
-        f"macro F1: **{test['macro_f1']:.3f}**.",
-        f"- Historical-denial recall: **{test['denial_recall']:.1%}**; historical-approval recall: **{test['approval_recall']:.1%}**.",
-        f"- A single threshold of **{test['threshold']:.2f}** was chosen on validation balanced accuracy. "
-        "It was not optimized on test results or individually by demographic group.",
-        "- Excluding protected attributes does not establish fairness: geographic and income features can act as proxies.", "",
-        "## Data and study population", "",
-        f"Source: [Kaggle NY HMDA](https://www.kaggle.com/datasets/jboysen/ny-home-mortgage). "
-        f"The source contains {data['raw_rows']:,} rows; {data['study_rows']:,} meet the target definition "
-        f"({data['approved_rows']:,} approved, {data['denied_rows']:,} denied).",
-        "", "Approved = action codes 1 (originated) or 2 (approved, not accepted); denied = code 3. "
-        "Codes 4–8 are excluded, including preapproval-only decisions. "
-        "Missing demographic codes remain explicit audit groups; sparse secondary race fields are not used. "
-        "Race analysis uses only the primary reported race, which limits multiracial representation.", "",
-        f"Rows used in this run: {result['used_rows']:,}. Splits: {result['splits']['train']:,} training, "
-        f"{result['splits']['validation']:,} validation, {result['splits']['test']:,} test. Seed: {result['seed']}.", "",
-        f"CSV SHA-256: `{data['csv_sha256']}`.", "",
-        "## Methods and leakage prevention", "",
-        "An explicit allowlist restricts inputs to applicant income, requested loan amount, loan/application "
-        "characteristics, agency, county, and census context. Purchaser type, HOEPA status, rate spread, "
-        "denial reasons, action labels, and edit-status fields are excluded. "
-        "Applicant/co-applicant race, sex, and ethnicity are not predictive inputs. "
-        "Loan-to-income is requested loan amount divided by annual income; it is **not** debt-to-income. "
-        "Loan-to-area-income uses area median annual income with matching dollar units.", "",
-        "All imputation, scaling, and categorical encoding are fitted inside each training fold. "
-        "Nominal numeric codes are encoded as categories. Continuous predictors are median-imputed; "
-        "one-hot pipelines additionally apply log1p and standardization. "
-        "Histogram boosting uses ordinal codes marked as native categorical features; unknown levels become missing. "
-        "No learned preprocessing sees validation or test rows.", "",
-        f"Hyperparameters use {result['cv_folds']}-fold stratified CV on at most {result['tuning_rows']:,} training rows, "
-        f"with up to {result['search_iterations']} candidate settings per model. "
-        "Chosen settings are refitted on the full training split. Models are ranked on validation ROC-AUC. "
-        "Validation is used for model and threshold selection, so its scores are selection estimates; "
-        "the final model and a dummy baseline are evaluated on test only after selection. "
-        "The saved model is the same model used for these test results; it is not subsequently refitted.", "",
-        "## Model comparison", "",
-        "| Model | CV AUC | Validation AUC | Validation balanced accuracy | Validation denial recall |",
-        "|---|---:|---:|---:|---:|",
-    ]
-    for row in comparison.to_dict("records"):
-        lines.append(f"| {row['model']} | {format_value(row['cv_roc_auc'])} | {row['validation_roc_auc']:.3f} | "
-                     f"{row['validation_balanced_accuracy']:.3f} | {row['validation_denial_recall']:.3f} |")
-    lines.extend([
-        "", "Each validation row uses its validation-selected threshold; AUC is threshold-independent. "
-        "Dummy CV AUC is omitted because its prior-only score is 0.5 by construction.", "",
-        "![Validation model comparison](figures/model_comparison.png)", "",
-        "## Held-out test evaluation", "",
-        "| Metric | Selected model | Dummy baseline |", "|---|---:|---:|",
+    """Write the handoff from recorded results, keeping evaluation vintages explicit."""
+    temporal = result.get("temporal_evaluation")
+    primary = temporal["metrics"] if temporal else result["test_metrics"]
+    primary_fairness = temporal["fairness_summary"] if temporal else fairness
+    label = "Independent 2016 temporal evaluation" if temporal else "2015 reused historical holdout"
+    prefix = "temporal/figures" if temporal else "figures"
+    data = result["dataset"]
+    model_rows = "\n".join(
+        f"| {row['model']} | {format_value(row['cv_roc_auc'])} | {row['validation_roc_auc']:.3f} | "
+        f"{row['validation_balanced_accuracy']:.3f} | {row['validation_threshold']:.2f} |"
+        for row in comparison.to_dict("records")
+    )
+    fair_rows = "\n".join(
+        f"| {name} | {format_value(values['demographic_parity_difference'])} | "
+        f"{format_value(values['demographic_parity_ratio'])} | {format_value(values['equalized_odds_difference'])} | "
+        f"{values['eligible_dp_groups']} / {values['eligible_eo_groups']} |"
+        for name, values in primary_fairness.items()
+    )
+    metric_rows = "\n".join(f"| {key} | {primary[key]:.4f} |" for key in [
+        "roc_auc", "accuracy", "balanced_accuracy", "macro_f1", "approval_precision", "approval_recall", "denial_precision", "denial_recall",
     ])
-    for key in ["roc_auc", "accuracy", "balanced_accuracy", "macro_f1", "denial_precision", "denial_recall", "approval_precision", "approval_recall"]:
-        lines.append(f"| {key} | {test[key]:.3f} | {result['dummy_test_metrics'][key]:.3f} |")
-    lines.extend([
-        "", "![Test ROC and precision-recall](figures/test_performance.png)", "",
-        "![Test confusion matrix](figures/confusion_matrix.png)", "",
-        "## Bias audit", "",
-        "Metrics below compare predictions with historical outcomes. They do not identify deserved approvals "
-        "or establish why disparities exist. Positive label = approved.", "",
-        "- **Demographic parity difference:** maximum minus minimum predicted approval rate across eligible groups.",
-        "- **Demographic parity ratio:** minimum divided by maximum predicted approval rate.",
-        "- **Equalized odds difference:** the larger of the approval true-positive-rate gap and false-positive-rate gap.",
-        "- Smaller differences / ratios closer to 1 indicate closer rates, but no single metric proves fairness.", "",
-        "| Attribute | Approval-rate gap | Approval-rate ratio | Equalized-odds gap | Eligible DP / EO groups |",
-        "|---|---:|---:|---:|---:|",
-    ])
-    for attribute, metrics in fairness.items():
-        lines.append(f"| {attribute} | {format_value(metrics['demographic_parity_difference'])} | "
-                     f"{format_value(metrics['demographic_parity_ratio'])} | {format_value(metrics['equalized_odds_difference'])} | "
-                     f"{metrics['eligible_dp_groups']} / {metrics['eligible_eo_groups']} |")
-    lines.extend([
-        "", "Parity summaries require known groups with at least 100 test rows. Equalized-odds summaries "
-        "additionally require at least 20 approvals and 20 denials in each group. Unknown/not-applicable "
-        "and small groups are retained in `fairness_by_group.csv` but excluded from the corresponding gap summary. "
-        "Undefined rates remain missing. `fairness_summary.json` lists exclusions. "
-        "Income groups use fixed annual-income boundaries of $50k, $100k, and $200k; missing income stays separate.", "",
-        "![Group predictions and denial recall](figures/fairness_groups.png)", "",
-        "**Implication:** audit differences can indicate that a model reproduces historical disparities. "
-        "Inspect both erroneous denials and erroneous approvals by group before considering any operational use. "
-        "Balanced class weights address outcome imbalance, not demographic fairness. "
-        "These are descriptive estimates without confidence intervals; small-group differences need additional data.", "",
-        "## Interpretation", "",
-        "Permutation importance shuffles each original input in a validation-only sample and measures the loss "
-        "in ROC-AUC. Error bars are standard deviations across three shuffles, not confidence intervals. "
-        "Correlated inputs can share or mask importance; associations are not causal explanations.", "",
-        "Top measured features: " + ", ".join(f"`{name}`" for name in importance.head(5)["feature"]) + ".", "",
-        "![Feature importance](figures/feature_importance.png)", "",
-        "## Limitations and recommendations", "",
-        "1. The data covers one state and 2015. It lacks key underwriting variables such as credit score, "
-        "verified debt-to-income, and loan-to-value. Collect appropriate additional predecision data before expanding scope.",
-        "2. A stratified random split estimates same-population performance, not future-year, unseen-lender, "
-        "or other-state generalization. Validate on later years and held-out lenders before any deployment.",
-        "3. Outcomes encode historical institutional decisions and possible bias. They are not ground truth "
-        "for repayment ability. Excluding protected inputs does not remove demographic proxies.",
-        "4. Hyperparameter search is deliberately bounded. Expand training-only CV if warranted; "
-        "use a fresh test set for later development after reviewing these test results.",
-        "5. The model outputs scores, not guaranteed calibrated probabilities. Evaluate calibration and "
-        "choose costs/thresholds with domain stakeholders before using scores to make decisions.",
-        "6. This repository delivers a reproducible research pipeline and report. It does not implement "
-        "an automatic approval service, adverse-action explanations, or production monitoring.", "",
-        "## Reproduce and inspect", "",
-        "See the repository README for installation and commands. Machine-readable metrics, CV tables, "
-        "group counts, feature importance, and a model card accompany this report. The model and preprocessor "
-        "are saved together under `artifacts/model.joblib`; generated model/data files are not committed.", "",
-        "## References", "",
-        "- [HMDA record codes](https://files.consumerfinance.gov/hmda-historic-data-dictionaries/lar_record_codes.pdf)",
-        "- [scikit-learn: common pitfalls and leakage](https://scikit-learn.org/stable/common_pitfalls.html)",
-        "- [Fairlearn: assessment metrics](https://fairlearn.org/main/user_guide/assessment/common_fairness_metrics.html)", "",
-    ])
-    (output / "final_report.md").write_text("\n".join(lines), encoding="utf-8")
-    card = [
-        "# Model Card", "", f"Model: **{result['selected_model']}**. Positive label: historical approval.", "",
-        "**Intended use:** research, education, and descriptive auditing of New York 2015 HMDA decisions.", "",
-        "**Out of scope:** creditworthiness assessment, automated lending, individual eligibility recommendations, "
-        "or claims about present-day lending outcomes.", "",
-        f"**Test evaluation:** AUC {test['roc_auc']:.3f}; denial recall {test['denial_recall']:.3f}; "
-        f"approval recall {test['approval_recall']:.3f}; threshold {test['threshold']:.2f}.", "",
-        "**Sensitive attributes:** primary applicant race, sex, ethnicity, and income bands are audited. "
-        "Race, sex, and ethnicity are not input features. Location and census inputs can still act as proxies.", "",
-        "**Limitations:** old single-state data, historical labels, missing underwriting factors, random rather "
-        "than temporal/lender holdouts, and no causal or calibration guarantees. "
-        "Read [the full audit](final_report.md) and `fairness_by_group.csv` before interpreting scores.", "",
-    ]
-    (output / "model_card.md").write_text("\n".join(card), encoding="utf-8")
-    presentation = [
-        "# Mortgage Approval & Denial Prediction", "",
-        "Break Through Tech AI Studio — Fall 2026", "",
-        "Prisha Babel · Emily Thach · Karandeep Singh", "", "---", "",
-        "## 1. Problem and scope", "",
-        "Predict historical mortgage application decisions and make model behavior and demographic disparities visible. "
-        "This is research on New York's 2015 HMDA records, not an automated lending service.", "", "---", "",
-        "## 2. Data and target", "",
-        f"- {data['raw_rows']:,} source rows; {data['study_rows']:,} standard application decisions.",
-        "- Approved: originated or approved but not accepted. Denied: standard application denial.",
-        "- Withdrawals, incomplete files, purchased loans, and preapproval-only decisions excluded.",
-        "- Protected demographics retained separately for auditing.", "", "---", "",
-        "## 3. Reliable evaluation", "",
-        "- Removed outcome leakage: purchaser type, denial reasons, HOEPA status, and other postdecision fields.",
-        "- Training-only preprocessing and CV; 60/20/20 train/validation/test split.",
-        "- Compared dummy, logistic regression, decision tree, random forest, and gradient boosting.",
-        "- Selected by validation AUC, then chose one global threshold by validation balanced accuracy.", "", "---", "",
-        "## 4. Results", "",
-        f"- Selected: **{result['selected_model']}**.",
-        f"- Test AUC: **{test['roc_auc']:.3f}**; balanced accuracy: **{test['balanced_accuracy']:.1%}**.",
-        f"- Denial recall: **{test['denial_recall']:.1%}**; approval recall: **{test['approval_recall']:.1%}**.",
-        "- AUC target ≥0.80: **" + ("met" if test["roc_auc"] >= .8 else "not met") + "**.",
-        "- Accuracy alone obscures the cost of missing denied applications.", "",
-        "![Model comparison](figures/model_comparison.png)", "", "---", "",
-        "## 5. Bias audit", "",
-        "- Assessed primary race, sex, ethnicity, and income bands.",
-        "- Reported approval-rate differences/ratios, equalized-odds differences, and group error rates.",
-        "- Unknown and small groups remain in detail tables with explicit summary exclusions.",
-        "- Historical labels can encode bias; removing protected inputs does not eliminate proxies.", "",
-    ]
-    for attribute, metrics in fairness.items():
-        presentation.append(f"- {attribute}: predicted-approval gap {format_value(metrics['demographic_parity_difference'])}; "
-                            f"equalized-odds gap {format_value(metrics['equalized_odds_difference'])}.")
-    presentation.extend([
-        "", "---", "", "## 6. Interpretation and limitations", "",
-        "- Validation permutation importance identifies associations, not causal drivers.",
-        "- Missing credit score, verified debt-to-income, and loan-to-value constrain conclusions.",
-        "- Old single-state data and random splits do not establish future-year or unseen-lender performance.",
-        "- Group rates are descriptive estimates without uncertainty intervals.", "", "---", "",
-        "## 7. Recommendations and handoff", "",
-        "- Obtain richer predecision data and independent temporal/lender evaluation sets.",
-        "- Review group errors and calibration with domain stakeholders before operational consideration.",
-        "- Reproduce with `python -m fair_lending.train`; inspect `final_report.md` and `model_card.md`.",
-        "- Package includes inference CLI, pinned dependencies, tests, and GitHub Actions.", "",
-    ])
-    (output / "presentation.md").write_text("\n".join(presentation), encoding="utf-8")
+    temporal_text = "Independent temporal evaluation was skipped; the AUC target is not established by this run."
+    if temporal:
+        external = temporal["dataset"]
+        temporal_text = (
+            f"The official CFPB New York 2016 archive contains {external['raw_rows']:,} rows. "
+            f"The same target definition retains {external['study_rows']:,} decisions. "
+            "The pipeline freezes the 2015-trained model and validation-selected threshold before loading 2016 labels. "
+            "No 2016 outcomes participate in feature choice, tuning, model selection, or threshold selection. "
+            f"CSV SHA-256: `{external['csv_sha256']}`. "
+            "`temporal_metrics.json` reports performance separately for seen and unseen lenders. "
+            "The test becomes a reviewed evaluation after this release; later model changes require another independent test."
+        )
+    segments_text = ""
+    if temporal:
+        segments = temporal["lender_segments"]
+        segments_text = (
+            "\n\n### Seen and unseen lenders\n\n"
+            "| 2016 lender segment | Rows | ROC-AUC |\n|---|---:|---:|\n"
+            + "\n".join(f"| {name} | {value['rows']:,} | {value['metrics']['roc_auc']:.3f} |"
+                          for name, value in segments.items() if value["metrics"])
+            + "\n\nThe unseen-lender AUC is substantially lower. Meeting the aggregate target does not establish "
+              "reliable prediction for new institutions. The fallback remains the frozen training prior; "
+              "no 2016 outcomes were used to repair or retune it."
+        )
+    report = f"""# Mortgage Approval & Denial Prediction: Results and Bias Audit
+
+This research predicts historical institutional decisions. Historical approval does not establish creditworthiness or a deserved outcome.
+
+## Executive findings
+
+- Selected model: **{result['selected_model']}**, ranked by 2015 validation ROC-AUC.
+- **{label}: ROC-AUC {primary['roc_auc']:.3f}**, balanced accuracy {primary['balanced_accuracy']:.1%}, denial recall {primary['denial_recall']:.1%}.
+- Project AUC target ≥0.80: **{'met' if result['auc_target_met'] else 'not established'}**, evaluated using **{result['auc_target_evaluation']}**.
+- One global threshold, **{primary['threshold']:.2f}**, comes from 2015 validation balanced accuracy. It stays unchanged for 2016.
+- Demographic disparities remain visible. Class balancing does not establish demographic fairness.
+
+## Data and target
+
+Training source: [Kaggle NY HMDA 2015](https://www.kaggle.com/datasets/jboysen/ny-home-mortgage). Source rows: {data['raw_rows']:,}. Standard application decisions: {data['study_rows']:,}, including {data['approved_rows']:,} approvals and {data['denied_rows']:,} denials. Approved = action 1/2, denied = action 3. All other actions, including preapproval-only records, are excluded. Training CSV SHA-256: `{data['csv_sha256']}`.
+
+{temporal_text}
+
+## Modeling and leakage controls
+
+An explicit allowlist excludes purchaser type, HOEPA status, denial reasons, rate spread, edit status, action labels, and applicant/co-applicant race, sex, and ethnicity. Inputs include financial, application, geographic, and census context plus lender identity, which is known when submitting an application. Lender keys combine reporting agency with `respondent_id` and preserve leading zeros.
+
+The lender encoder cross-fits training rows in five folds. Each training row's encoded value comes from other folds. Validation, test, inference, and unknown lenders use only fitted training information; unknown lenders receive the training outcome prior. The complete preprocessing/encoder/classifier pipeline participates in each outer CV fold. This adds a legitimate lender-policy signal, but can also reproduce historical institutional bias. It does not guarantee generalization to unseen institutions.
+
+Continuous inputs receive training-fitted median imputation. One-hot models additionally apply log1p and scaling. Nominal numeric codes are categorical. Histogram boosting uses native categories plus the cross-fitted numerical lender encoding. Loan-to-income is loan amount divided by annual income, not verified debt-to-income.
+
+The 2015 split is stratified 60/20/20 with seed {result['seed']}: {result['splits']['train']:,} training, {result['splits']['validation']:,} validation, and {result['splits']['test']:,} historical holdout records. Training-only search uses {result['cv_folds']} folds, {result['tuning_rows']:,} training rows, and up to {result['search_iterations']} configurations per model. Chosen configurations are refitted on all training rows. Validation ROC-AUC selects the model; validation balanced accuracy selects the group-blind threshold.
+
+## Model comparison on 2015 validation
+
+| Model | Training CV AUC | Validation AUC | Validation balanced accuracy | Threshold |
+|---|---:|---:|---:|---:|
+{model_rows}
+
+CV uses a smaller training sample than final refitting. Thresholds differ by candidate. Only the selected model and dummy are evaluated on the 2015 historical holdout. That holdout was already reviewed in version 1, so version 2 reports it for comparison rather than claiming a fresh independent test. The v1 result without lender identity was AUC 0.773; its original metadata is preserved under `history/v1/`.
+
+![Validation comparison](figures/model_comparison.png)
+
+## {label}
+
+| Metric | Selected model |
+|---|---:|
+{metric_rows}
+{segments_text}
+
+![Evaluation ROC and precision-recall]({prefix}/test_performance.png)
+
+![Confusion matrix]({prefix}/confusion_matrix.png)
+
+## Bias audit for {label.lower()}
+
+Positive label = historical approval. Demographic parity difference is the maximum minus minimum predicted approval rate. The ratio is minimum divided by maximum. Equalized-odds difference is the larger approval TPR or FPR gap. Smaller differences and ratios closer to one indicate closer rates, not proof of fairness.
+
+| Attribute | Approval-rate gap | Approval-rate ratio | Equalized-odds gap | Eligible DP / EO groups |
+|---|---:|---:|---:|---:|
+{fair_rows}
+
+Parity summaries include known groups with at least 100 rows. Equalized-odds summaries additionally require at least 20 approvals and 20 denials. Unknown/not-applicable and small groups remain in detail tables with explicit eligibility flags; undefined rates stay missing. Income bands use fixed $50k/$100k/$200k boundaries. Race uses the primary reported race and incompletely represents multiracial applicants.
+
+![Group rates]({prefix}/fairness_groups.png)
+
+These are aggregate descriptive comparisons without confidence intervals or causal identification. Geographic, income, census, and lender inputs can act as demographic proxies. Review both incorrect historical denials and approvals. Do not equate historical labels with deserved lending decisions.
+
+## Interpretation
+
+Validation permutation importance uses up to 2,000 rows and three shuffles. Top features: {', '.join('`' + name + '`' for name in importance.head(5)['feature'])}. Correlated inputs can share or mask importance. Standard deviations across shuffles are not confidence intervals. Associations do not establish causal drivers.
+
+![Validation feature importance](figures/feature_importance.png)
+
+## Limitations and recommendations
+
+1. Both years cover New York and are old. One separate-year evaluation does not establish present-day, nationwide, or arbitrary unseen-lender performance.
+2. HMDA lacks credit scores, verified debt-to-income, loan-to-value, and other important underwriting factors. Historical labels can encode institutional bias.
+3. Model and threshold selection use 2015 validation. The reused 2015 holdout is exploratory in version 2. The frozen 2016 evaluation provides separate-year evidence and must not become an iterative tuning target.
+4. Scores are not guaranteed calibrated probabilities. A threshold that optimizes balanced accuracy need not match stakeholder costs or demographic parity.
+5. Lender identity improves prediction of historical behavior but can increase reliance on institutional disparities. Audit group error rates and test unseen-lender segments before considering broader use.
+6. The repository supplies a research model, audit, reproducible commands, and presentation. Operational lending decisions, adverse-action explanations, and live monitoring remain outside scope.
+
+## Reproduce and hand off
+
+Run `python -m fair_lending.train`. It downloads/caches 2015 training and separate 2016 evaluation data. Supply `--data` and `--temporal-data` for local CSV files. `--skip-temporal` supports smoke runs but does not establish the AUC target. The saved `artifacts/model.joblib` contains the exact tested preprocessing, classifier, threshold, and metadata. Data/model artifacts are ignored by Git. See README for inference, tests, and project-board handoff.
+
+Sources: [CFPB historical data](https://www.consumerfinance.gov/data-research/hmda/historic-data/), [HMDA code sheet](https://files.consumerfinance.gov/hmda-historic-data-dictionaries/lar_record_codes.pdf), [scikit-learn TargetEncoder](https://scikit-learn.org/stable/modules/generated/sklearn.preprocessing.TargetEncoder.html).
+"""
+    (output / "final_report.md").write_text(report, encoding="utf-8")
+    (output / "model_card.md").write_text(
+        f"# Model Card\n\nModel: **{result['selected_model']}**. Positive class: historical approval.\n\n"
+        f"Evaluation: **{label}**; AUC **{primary['roc_auc']:.3f}**, denial recall **{primary['denial_recall']:.3f}**, threshold **{primary['threshold']:.2f}**.\n\n"
+        "Intended use: education, research, and descriptive auditing of historical New York lending decisions. "
+        "Inputs include lender identity encoded with training-only cross-fitting. Unknown lenders use the training prior. "
+        "Race, sex, and ethnicity remain outside predictive inputs; location and lender can still act as proxies.\n\n"
+        "Limitations: old single-state data, missing underwriting factors, historically biased labels, limited unseen-lender evidence, "
+        "and no causal or probability-calibration guarantees. The 2015 holdout was previously reviewed. "
+        "The 2016 evaluation follows frozen model selection; future development needs new independent evaluation.\n\n"
+        "Read [the full audit](final_report.md), `temporal_metrics.json`, and group detail tables. "
+        "Automated lending, creditworthiness assessment, and individual eligibility advice are outside scope.\n", encoding="utf-8",
+    )
+    (output / "presentation.md").write_text(
+        f"# Mortgage Approval & Denial Prediction\n\n"
+        "The complete [editable PowerPoint](presentation/Fair_Lending_Final_Presentation.pptx), [PDF](presentation/Fair_Lending_Final_Presentation.pdf), and [speaker notes](presentation/speaker_notes.md) are ready for team review and delivery.\n\n"
+        f"Primary evaluation: {label}, AUC {primary['roc_auc']:.3f}.\n\n"
+        "See [final_report.md](final_report.md) for all metrics, fairness findings, and limitations.\n", encoding="utf-8",
+    )
+    if temporal:
+        unseen = temporal["lender_segments"]["unseen_lenders"]
+        if unseen["metrics"]:
+            with (output / "model_card.md").open("a", encoding="utf-8") as card:
+                card.write(f"\n**Observed unseen-lender limitation:** ROC-AUC {unseen['metrics']['roc_auc']:.3f} "
+                           f"on {unseen['rows']:,} 2016 records. Aggregate target attainment does not establish "
+                           "reliable generalization to new institutions.\n")
 
 
 def run(args):
@@ -346,7 +333,7 @@ def run(args):
     selected_name = comparison.loc[comparison["model"] != "dummy", "model"].iloc[0]
     model, threshold, selected_parameters = trained[selected_name]
     # Do not inspect the test split until all model/threshold choices are final.
-    print(f"Evaluating selected model {selected_name} on untouched test rows...", flush=True)
+    print(f"Evaluating selected model {selected_name} on the previously reviewed 2015 holdout...", flush=True)
     probabilities = model.predict_proba(features.iloc[test])[:, 1]
     test_metrics = classification_metrics(target.iloc[test], probabilities, threshold)
     dummy_probabilities = trained["dummy"][0].predict_proba(features.iloc[test])[:, 1]
@@ -373,12 +360,49 @@ def run(args):
                                for name, positions in [("train", train), ("validation", validation), ("test", test)]},
         "selected_model": selected_name, "selected_parameters": selected_parameters,
         "numeric_features": NUMERIC_FEATURES, "categorical_features": CATEGORICAL_FEATURES,
+        "lender_features": LENDER_FEATURES,
+        "lender_encoding": "Five-fold training cross-fitted TargetEncoder; unseen-lender training prior",
+        "frozen_model_hash": joblib.hash(model),
         "selection_metric": "validation ROC-AUC", "threshold_metric": "validation balanced accuracy",
         "test_metrics": test_metrics, "dummy_test_metrics": dummy_metrics,
-        "auc_target": 0.80, "auc_target_met": bool(test_metrics["roc_auc"] >= 0.80),
+        "test_status": "2015 holdout reviewed in v1; reused for comparison, not a fresh independent test",
+        "auc_target": 0.80, "auc_target_met": False,
+        "auc_target_evaluation": "Not independently evaluated in this run",
         "versions": {name: version(name) for name in ["numpy", "pandas", "scikit-learn", "scipy", "joblib", "matplotlib"]},
         "python_version": platform.python_version(), "elapsed_seconds": round(time.monotonic() - started, 2),
     }
+    # Freeze the model and threshold before loading the separate year's labels.
+    if not getattr(args, "skip_temporal", False):
+        print("Loading the independent 2016 temporal evaluation after model selection...", flush=True)
+        temporal_path = resolve_temporal_path(getattr(args, "temporal_data", None))
+        external_x, external_y, external_groups, external_metadata = load_study(
+            temporal_path, source_url="https://www.consumerfinance.gov/data-research/hmda/historic-data/?geo=ny&records=all-records&field_descriptions=labels",
+        )
+        validate_temporal_dataset(metadata, external_metadata)
+        external_probabilities = model.predict_proba(external_x)[:, 1]
+        external_metrics = classification_metrics(external_y, external_probabilities, threshold)
+        external_table, external_fairness = audit_groups(external_y, external_probabilities, external_groups, threshold)
+        external_table.to_csv(output / "temporal_fairness_by_group.csv", index=False)
+        save_json(output / "temporal_fairness_summary.json", external_fairness)
+        known_lender = external_x["lender_key"].isin(set(x_train["lender_key"]))
+        segments = {}
+        for segment, mask in [("seen_lenders", known_lender), ("unseen_lenders", ~known_lender)]:
+            segments[segment] = {"rows": int(mask.sum()), "metrics": classification_metrics(
+                external_y.loc[mask], external_probabilities[mask], threshold,
+            ) if mask.sum() and external_y.loc[mask].nunique() == 2 else None}
+        result["temporal_evaluation"] = {
+            "dataset": external_metadata, "metrics": external_metrics,
+            "fairness_summary": external_fairness, "lender_segments": segments,
+            "dummy_metrics": classification_metrics(external_y, trained["dummy"][0].predict_proba(external_x)[:, 1], 0.5),
+            "selection_policy": "No 2016 labels used for feature/model/threshold selection; frozen before temporal evaluation",
+        }
+        result["auc_target_met"] = bool(external_metrics["roc_auc"] >= result["auc_target"])
+        result["auc_target_evaluation"] = "Independent 2016 New York temporal evaluation"
+        save_json(output / "temporal_metrics.json", result["temporal_evaluation"])
+        make_figures(output / "temporal", comparison, external_y, external_probabilities, external_metrics,
+                     external_table, importance, evaluation_label="Independent 2016 temporal evaluation")
+        print(f"2016 temporal AUC={external_metrics['roc_auc']:.4f}; threshold unchanged at {threshold:.2f}", flush=True)
+    result["elapsed_seconds"] = round(time.monotonic() - started, 2)
     save_json(output / "metrics.json", result)
     joblib.dump({"pipeline": model, "threshold": threshold, "metadata": result}, artifacts / "model.joblib")
     make_figures(output, comparison, target.iloc[test], probabilities, test_metrics, group_table, importance)
@@ -394,11 +418,13 @@ def main():
     parser.add_argument("--output-dir", default="reports")
     parser.add_argument("--artifact-dir", default="artifacts")
     parser.add_argument("--seed", type=int, default=42)
-    parser.add_argument("--tuning-rows", type=int, default=30000)
-    parser.add_argument("--search-iterations", type=int, default=3)
+    parser.add_argument("--tuning-rows", type=int, default=60000)
+    parser.add_argument("--search-iterations", type=int, default=6)
     parser.add_argument("--cv-folds", type=int, default=3)
     parser.add_argument("--jobs", type=int, default=2)
     parser.add_argument("--sample-rows", type=int, default=0, help="Optional stratified subset for a smoke run; 0 uses all rows")
+    parser.add_argument("--temporal-data", help="Optional local 2016 New York CSV; otherwise download the official archive")
+    parser.add_argument("--skip-temporal", action="store_true", help="Skip independent evaluation (e.g. smoke runs); does not establish the AUC target")
     args = parser.parse_args()
     if args.jobs < 1 or args.search_iterations < 1 or args.cv_folds < 2 or args.tuning_rows < 100:
         parser.error("jobs/search-iterations must be positive, cv-folds ≥2, and tuning-rows ≥100")

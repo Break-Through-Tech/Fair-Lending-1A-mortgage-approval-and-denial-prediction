@@ -1,0 +1,200 @@
+{
+  "dataset": {
+    "source_url": "https://www.consumerfinance.gov/data-research/hmda/historic-data/?geo=ny&records=all-records&field_descriptions=labels",
+    "years": [
+      2016
+    ],
+    "csv_sha256": "fd92f418c1d2c2093048692737145c761877463c7bea34412486fae3371c968d",
+    "raw_rows": 477313,
+    "study_rows": 346033,
+    "excluded_rows": 131280,
+    "action_counts": {
+      "1": 246292,
+      "3": 85288,
+      "6": 64582,
+      "4": 45397,
+      "5": 21297,
+      "2": 14453,
+      "7": 3,
+      "8": 1
+    },
+    "approved_rows": 260745,
+    "denied_rows": 85288,
+    "target_definition": "1: action_taken 1 or 2; 0: action_taken 3; all other codes excluded",
+    "missing_feature_counts": {
+      "applicant_income_000s": 23250,
+      "loan_amount_000s": 0,
+      "hud_median_family_income": 881,
+      "minority_population": 915,
+      "population": 914,
+      "tract_to_msamd_income": 970,
+      "number_of_1_to_4_family_units": 1251,
+      "number_of_owner_occupied_units": 1204,
+      "agency_abbr": 0,
+      "county_name": 651,
+      "loan_type": 0,
+      "loan_purpose": 0,
+      "property_type": 0,
+      "owner_occupancy": 0,
+      "lien_status": 0,
+      "preapproval": 0,
+      "respondent_id": 0
+    },
+    "states": [
+      "NY"
+    ]
+  },
+  "metrics": {
+    "roc_auc": 0.813549644779703,
+    "accuracy": 0.7186713405946832,
+    "balanced_accuracy": 0.7319812943577723,
+    "macro_f1": 0.6806862788978474,
+    "approval_precision": 0.8992357161007838,
+    "approval_recall": 0.7057316535312278,
+    "denial_precision": 0.45735058028105263,
+    "denial_recall": 0.7582309351843167,
+    "confusion_matrix": [
+      [
+        64668,
+        20620
+      ],
+      [
+        76729,
+        184016
+      ]
+    ],
+    "threshold": 0.77
+  },
+  "fairness_summary": {
+    "race": {
+      "demographic_parity_difference": 0.3171099258852272,
+      "demographic_parity_ratio": 0.4977936565678137,
+      "equalized_odds_difference": 0.2110987403247232,
+      "eligible_dp_groups": 5,
+      "eligible_eo_groups": 5,
+      "excluded_dp_groups": [
+        "Not applicable",
+        "Not reported"
+      ],
+      "excluded_eo_groups": [
+        "Not applicable",
+        "Not reported"
+      ]
+    },
+    "sex": {
+      "demographic_parity_difference": 0.0387918376208769,
+      "demographic_parity_ratio": 0.9366909120219117,
+      "equalized_odds_difference": 0.027897561960148365,
+      "eligible_dp_groups": 2,
+      "eligible_eo_groups": 2,
+      "excluded_dp_groups": [
+        "Not applicable",
+        "Not reported"
+      ],
+      "excluded_eo_groups": [
+        "Not applicable",
+        "Not reported"
+      ]
+    },
+    "ethnicity": {
+      "demographic_parity_difference": 0.12768462836766747,
+      "demographic_parity_ratio": 0.7923676202350762,
+      "equalized_odds_difference": 0.09635974120518087,
+      "eligible_dp_groups": 2,
+      "eligible_eo_groups": 2,
+      "excluded_dp_groups": [
+        "Not applicable",
+        "Not reported"
+      ],
+      "excluded_eo_groups": [
+        "Not applicable",
+        "Not reported"
+      ]
+    },
+    "income_band": {
+      "demographic_parity_difference": 0.314536477566907,
+      "demographic_parity_ratio": 0.5643236048016609,
+      "equalized_odds_difference": 0.23036496861490907,
+      "eligible_dp_groups": 4,
+      "eligible_eo_groups": 4,
+      "excluded_dp_groups": [
+        "Not reported"
+      ],
+      "excluded_eo_groups": [
+        "Not reported"
+      ]
+    }
+  },
+  "lender_segments": {
+    "seen_lenders": {
+      "rows": 333581,
+      "metrics": {
+        "roc_auc": 0.8176312545825111,
+        "accuracy": 0.7254370003087706,
+        "balanced_accuracy": 0.7369186069892051,
+        "macro_f1": 0.6885124509700726,
+        "approval_precision": 0.8988423290445436,
+        "approval_recall": 0.7138850322689062,
+        "denial_precision": 0.47061349284492776,
+        "denial_recall": 0.7599521817095038,
+        "confusion_matrix": [
+          [
+            63570,
+            20080
+          ],
+          [
+            71509,
+            178422
+          ]
+        ],
+        "threshold": 0.77
+      }
+    },
+    "unseen_lenders": {
+      "rows": 12452,
+      "metrics": {
+        "roc_auc": 0.6454072841857196,
+        "accuracy": 0.5374237070350144,
+        "balanced_accuracy": 0.5938110345360206,
+        "macro_f1": 0.4680774944279922,
+        "approval_precision": 0.9119660906423215,
+        "approval_recall": 0.517292398742371,
+        "denial_precision": 0.1737891737891738,
+        "denial_recall": 0.6703296703296703,
+        "confusion_matrix": [
+          [
+            1098,
+            540
+          ],
+          [
+            5220,
+            5594
+          ]
+        ],
+        "threshold": 0.77
+      }
+    }
+  },
+  "dummy_metrics": {
+    "roc_auc": 0.5,
+    "accuracy": 0.7535263977713108,
+    "balanced_accuracy": 0.5,
+    "macro_f1": 0.4297205897379272,
+    "approval_precision": 0.7535263977713108,
+    "approval_recall": 1.0,
+    "denial_precision": 0.0,
+    "denial_recall": 0.0,
+    "confusion_matrix": [
+      [
+        0,
+        85288
+      ],
+      [
+        0,
+        260745
+      ]
+    ],
+    "threshold": 0.5
+  },
+  "selection_policy": "No 2016 labels used for feature/model/threshold selection; frozen before temporal evaluation"
+}
