@@ -2,6 +2,7 @@
 
 from pathlib import Path
 import hashlib
+import re
 import shutil
 import tempfile
 import urllib.request
@@ -25,8 +26,9 @@ CATEGORICAL_FEATURES = [
     "agency_abbr", "county_name", "loan_type", "loan_purpose", "property_type",
     "owner_occupancy", "lien_status", "preapproval",
 ]
-RAW_FEATURES = BASE_NUMERIC_FEATURES + CATEGORICAL_FEATURES
-FEATURES = NUMERIC_FEATURES + CATEGORICAL_FEATURES
+LENDER_FEATURES = ["lender_key"]
+RAW_FEATURES = BASE_NUMERIC_FEATURES + CATEGORICAL_FEATURES + ["respondent_id"]
+FEATURES = NUMERIC_FEATURES + CATEGORICAL_FEATURES + LENDER_FEATURES
 PROTECTED_COLUMNS = ["applicant_race_1", "applicant_sex", "applicant_ethnicity"]
 EXCLUDED_OUTCOME_FEATURES = [
     "action_taken", "action_taken_name", "purchaser_type", "purchaser_type_name",
@@ -81,6 +83,40 @@ def file_sha256(path):
     return digest.hexdigest()
 
 
+def resolve_temporal_path(csv_path=None, year=2016):
+    """Download separate-year NY records from the official CFPB archive."""
+    if csv_path:
+        return resolve_data_path(csv_path)
+    if year != 2016:
+        raise ValueError("This frozen temporal evaluation supports 2016; supply --temporal-data for another source")
+    destination = Path("data/raw") / f"ny_hmda_{year}.csv"
+    if destination.is_file():
+        return destination
+    page = "https://www.consumerfinance.gov/data-research/hmda/historic-data/?geo=ny&records=all-records&field_descriptions=labels"
+    with urllib.request.urlopen(page, timeout=60) as response:
+        html = response.read().decode()
+    links = re.findall(r'href="(https://files\.consumerfinance\.gov/hmda-historic-loan-data/hmda_2016_ny_all-records_labels\.zip)"', html)
+    if len(links) != 1:
+        raise RuntimeError("Could not locate the official 2016 New York archive; supply --temporal-data")
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory() as directory:
+        archive = Path(directory) / "2016.zip"
+        with urllib.request.urlopen(links[0], timeout=120) as response, archive.open("wb") as stream:
+            shutil.copyfileobj(response, stream)
+        with zipfile.ZipFile(archive) as zipped:
+            members = [name for name in zipped.namelist() if name.endswith(".csv")]
+            if len(members) != 1:
+                raise RuntimeError("Expected one CSV in the temporal archive")
+            staging = destination.with_suffix(".csv.part")
+            try:
+                with zipped.open(members[0]) as source, staging.open("wb") as stream:
+                    shutil.copyfileobj(source, stream)
+                staging.replace(destination)
+            finally:
+                staging.unlink(missing_ok=True)
+    return destination
+
+
 def prepare_features(raw):
     """Perform only row-local transformations; learn nothing from other rows."""
     missing = sorted(set(RAW_FEATURES).difference(raw.columns))
@@ -101,6 +137,8 @@ def prepare_features(raw):
             values = pd.to_numeric(raw[column], errors="coerce").astype("Int64").astype("string")
         # sklearn imputers expect np.nan, not pd.NA, for object input.
         features[column] = values.astype(object).where(values.notna(), np.nan)
+    identifiers = raw["respondent_id"].astype("string").str.strip()
+    features["lender_key"] = (raw["agency_abbr"].astype("string") + ":" + identifiers).fillna("Missing").astype(object)
     return features[FEATURES]
 
 
@@ -130,9 +168,10 @@ def demographic_groups(raw):
     return groups
 
 
-def load_study(csv_path):
+def load_study(csv_path, source_url="https://www.kaggle.com/datasets/jboysen/ny-home-mortgage"):
     required = RAW_FEATURES + PROTECTED_COLUMNS + ["action_taken"]
-    raw = pd.read_csv(csv_path, usecols=lambda column: column in required, low_memory=False)
+    raw = pd.read_csv(csv_path, usecols=lambda column: column in required + ["as_of_year", "state_abbr"],
+                      dtype={"respondent_id": "string"}, low_memory=False)
     missing = sorted(set(required).difference(raw.columns))
     if missing:
         raise ValueError(f"Training dataset is missing columns: {', '.join(missing)}")
@@ -143,7 +182,10 @@ def load_study(csv_path):
     study = raw.loc[included].copy()
     target = action.loc[included].isin([1, 2]).astype(int).rename("is_approved")
     metadata = {
-        "source_url": "https://www.kaggle.com/datasets/jboysen/ny-home-mortgage",
+        "source_url": source_url,
+        "years": sorted(pd.to_numeric(raw["as_of_year"], errors="coerce").dropna().astype(int).unique().tolist())
+        if "as_of_year" in raw else [],
+        "states": sorted(raw["state_abbr"].dropna().astype(str).unique().tolist()) if "state_abbr" in raw else [],
         "csv_sha256": file_sha256(csv_path),
         "raw_rows": int(len(raw)), "study_rows": int(len(study)),
         "excluded_rows": int((~included).sum()),

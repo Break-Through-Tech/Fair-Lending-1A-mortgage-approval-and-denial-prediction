@@ -1,110 +1,106 @@
 # Mortgage Approval & Denial Prediction: Results and Bias Audit
 
-This study predicts **historical lending decisions**, not whether an applicant is creditworthy. It is a research analysis of New York's 2015 HMDA records, not a lending decision system.
+This research predicts historical institutional decisions. Historical approval does not establish creditworthiness or a deserved outcome.
 
 ## Executive findings
 
-- Selected model: **hist_gradient_boosting**, chosen by validation ROC-AUC.
-- Held-out test ROC-AUC: **0.773**. The project's ≥0.80 target was **not met** after removing outcome leakage.
-- Test accuracy: **70.2%**; balanced accuracy: **70.4%**; macro F1: **0.660**.
-- Historical-denial recall: **70.8%**; historical-approval recall: **70.0%**.
-- A single threshold of **0.51** was chosen on validation balanced accuracy. It was not optimized on test results or individually by demographic group.
-- Excluding protected attributes does not establish fairness: geographic and income features can act as proxies.
+- Selected model: **hist_gradient_boosting**, ranked by 2015 validation ROC-AUC.
+- **Independent 2016 temporal evaluation: ROC-AUC 0.814**, balanced accuracy 73.2%, denial recall 75.8%.
+- Project AUC target ≥0.80: **met**, evaluated using **Independent 2016 New York temporal evaluation**.
+- One global threshold, **0.77**, comes from 2015 validation balanced accuracy. It stays unchanged for 2016.
+- Demographic disparities remain visible. Class balancing does not establish demographic fairness.
 
-## Data and study population
+## Data and target
 
-Source: [Kaggle NY HMDA](https://www.kaggle.com/datasets/jboysen/ny-home-mortgage). The source contains 439,654 rows; 321,931 meet the target definition (242,234 approved, 79,697 denied).
+Training source: [Kaggle NY HMDA 2015](https://www.kaggle.com/datasets/jboysen/ny-home-mortgage). Source rows: 439,654. Standard application decisions: 321,931, including 242,234 approvals and 79,697 denials. Approved = action 1/2, denied = action 3. All other actions, including preapproval-only records, are excluded. Training CSV SHA-256: `1320022532c5985707464080d18d1341914fb9f2a6373db5bab4ea6c82d3d7c0`.
 
-Approved = action codes 1 (originated) or 2 (approved, not accepted); denied = code 3. Codes 4–8 are excluded, including preapproval-only decisions. Missing demographic codes remain explicit audit groups; sparse secondary race fields are not used. Race analysis uses only the primary reported race, which limits multiracial representation.
+The official CFPB New York 2016 archive contains 477,313 rows. The same target definition retains 346,033 decisions. The pipeline freezes the 2015-trained model and validation-selected threshold before loading 2016 labels. No 2016 outcomes participate in feature choice, tuning, model selection, or threshold selection. CSV SHA-256: `fd92f418c1d2c2093048692737145c761877463c7bea34412486fae3371c968d`. `temporal_metrics.json` reports performance separately for seen and unseen lenders. The test becomes a reviewed evaluation after this release; later model changes require another independent test.
 
-Rows used in this run: 321,931. Splits: 193,158 training, 64,386 validation, 64,387 test. Seed: 42.
+## Modeling and leakage controls
 
-CSV SHA-256: `1320022532c5985707464080d18d1341914fb9f2a6373db5bab4ea6c82d3d7c0`.
+An explicit allowlist excludes purchaser type, HOEPA status, denial reasons, rate spread, edit status, action labels, and applicant/co-applicant race, sex, and ethnicity. Inputs include financial, application, geographic, and census context plus lender identity, which is known when submitting an application. Lender keys combine reporting agency with `respondent_id` and preserve leading zeros.
 
-## Methods and leakage prevention
+The lender encoder cross-fits training rows in five folds. Each training row's encoded value comes from other folds. Validation, test, inference, and unknown lenders use only fitted training information; unknown lenders receive the training outcome prior. The complete preprocessing/encoder/classifier pipeline participates in each outer CV fold. This adds a legitimate lender-policy signal, but can also reproduce historical institutional bias. It does not guarantee generalization to unseen institutions.
 
-An explicit allowlist restricts inputs to applicant income, requested loan amount, loan/application characteristics, agency, county, and census context. Purchaser type, HOEPA status, rate spread, denial reasons, action labels, and edit-status fields are excluded. Applicant/co-applicant race, sex, and ethnicity are not predictive inputs. Loan-to-income is requested loan amount divided by annual income; it is **not** debt-to-income. Loan-to-area-income uses area median annual income with matching dollar units.
+Continuous inputs receive training-fitted median imputation. One-hot models additionally apply log1p and scaling. Nominal numeric codes are categorical. Histogram boosting uses native categories plus the cross-fitted numerical lender encoding. Loan-to-income is loan amount divided by annual income, not verified debt-to-income.
 
-All imputation, scaling, and categorical encoding are fitted inside each training fold. Nominal numeric codes are encoded as categories. Continuous predictors are median-imputed; one-hot pipelines additionally apply log1p and standardization. Histogram boosting uses ordinal codes marked as native categorical features; unknown levels become missing. No learned preprocessing sees validation or test rows.
+The 2015 split is stratified 60/20/20 with seed 42: 193,158 training, 64,386 validation, and 64,387 historical holdout records. Training-only search uses 3 folds, 60,000 training rows, and up to 6 configurations per model. Chosen configurations are refitted on all training rows. Validation ROC-AUC selects the model; validation balanced accuracy selects the group-blind threshold.
 
-Hyperparameters use 3-fold stratified CV on at most 30,000 training rows, with up to 3 candidate settings per model. Chosen settings are refitted on the full training split. Models are ranked on validation ROC-AUC. Validation is used for model and threshold selection, so its scores are selection estimates; the final model and a dummy baseline are evaluated on test only after selection. The saved model is the same model used for these test results; it is not subsequently refitted.
+## Model comparison on 2015 validation
 
-## Model comparison
-
-| Model | CV AUC | Validation AUC | Validation balanced accuracy | Validation denial recall |
+| Model | Training CV AUC | Validation AUC | Validation balanced accuracy | Threshold |
 |---|---:|---:|---:|---:|
-| hist_gradient_boosting | 0.750 | 0.774 | 0.705 | 0.713 |
-| random_forest | 0.751 | 0.763 | 0.697 | 0.674 |
-| decision_tree | 0.720 | 0.754 | 0.690 | 0.681 |
-| logistic_regression | 0.730 | 0.737 | 0.678 | 0.689 |
-| dummy | Not estimable | 0.500 | 0.500 | 0.000 |
+| hist_gradient_boosting | 0.802 | 0.819 | 0.740 | 0.77 |
+| random_forest | 0.802 | 0.818 | 0.741 | 0.74 |
+| decision_tree | 0.775 | 0.792 | 0.721 | 0.76 |
+| logistic_regression | 0.784 | 0.791 | 0.724 | 0.50 |
+| dummy | Not estimable | 0.500 | 0.500 | 0.50 |
 
-Each validation row uses its validation-selected threshold; AUC is threshold-independent. Dummy CV AUC is omitted because its prior-only score is 0.5 by construction.
+CV uses a smaller training sample than final refitting. Thresholds differ by candidate. Only the selected model and dummy are evaluated on the 2015 historical holdout. That holdout was already reviewed in version 1, so version 2 reports it for comparison rather than claiming a fresh independent test. The v1 result without lender identity was AUC 0.773; its original metadata is preserved under `history/v1/`.
 
-![Validation model comparison](figures/model_comparison.png)
+![Validation comparison](figures/model_comparison.png)
 
-## Held-out test evaluation
+## Independent 2016 temporal evaluation
 
-| Metric | Selected model | Dummy baseline |
+| Metric | Selected model |
+|---|---:|
+| roc_auc | 0.8135 |
+| accuracy | 0.7187 |
+| balanced_accuracy | 0.7320 |
+| macro_f1 | 0.6807 |
+| approval_precision | 0.8992 |
+| approval_recall | 0.7057 |
+| denial_precision | 0.4574 |
+| denial_recall | 0.7582 |
+
+
+### Seen and unseen lenders
+
+| 2016 lender segment | Rows | ROC-AUC |
 |---|---:|---:|
-| roc_auc | 0.773 | 0.500 |
-| accuracy | 0.702 | 0.752 |
-| balanced_accuracy | 0.704 | 0.500 |
-| macro_f1 | 0.660 | 0.429 |
-| denial_precision | 0.437 | 0.000 |
-| denial_recall | 0.708 | 0.000 |
-| approval_precision | 0.879 | 0.752 |
-| approval_recall | 0.700 | 1.000 |
+| seen_lenders | 333,581 | 0.818 |
+| unseen_lenders | 12,452 | 0.645 |
 
-![Test ROC and precision-recall](figures/test_performance.png)
+The unseen-lender AUC is substantially lower. Meeting the aggregate target does not establish reliable prediction for new institutions. The fallback remains the frozen training prior; no 2016 outcomes were used to repair or retune it.
 
-![Test confusion matrix](figures/confusion_matrix.png)
+![Evaluation ROC and precision-recall](temporal/figures/test_performance.png)
 
-## Bias audit
+![Confusion matrix](temporal/figures/confusion_matrix.png)
 
-Metrics below compare predictions with historical outcomes. They do not identify deserved approvals or establish why disparities exist. Positive label = approved.
+## Bias audit for independent 2016 temporal evaluation
 
-- **Demographic parity difference:** maximum minus minimum predicted approval rate across eligible groups.
-- **Demographic parity ratio:** minimum divided by maximum predicted approval rate.
-- **Equalized odds difference:** the larger of the approval true-positive-rate gap and false-positive-rate gap.
-- Smaller differences / ratios closer to 1 indicate closer rates, but no single metric proves fairness.
+Positive label = historical approval. Demographic parity difference is the maximum minus minimum predicted approval rate. The ratio is minimum divided by maximum. Equalized-odds difference is the larger approval TPR or FPR gap. Smaller differences and ratios closer to one indicate closer rates, not proof of fairness.
 
 | Attribute | Approval-rate gap | Approval-rate ratio | Equalized-odds gap | Eligible DP / EO groups |
 |---|---:|---:|---:|---:|
-| race | 0.351 | 0.473 | 0.259 | 5 / 5 |
-| sex | 0.039 | 0.937 | 0.035 | 2 / 2 |
-| ethnicity | 0.114 | 0.815 | 0.090 | 2 / 2 |
-| income_band | 0.349 | 0.538 | 0.341 | 4 / 4 |
+| race | 0.317 | 0.498 | 0.211 | 5 / 5 |
+| sex | 0.039 | 0.937 | 0.028 | 2 / 2 |
+| ethnicity | 0.128 | 0.792 | 0.096 | 2 / 2 |
+| income_band | 0.315 | 0.564 | 0.230 | 4 / 4 |
 
-Parity summaries require known groups with at least 100 test rows. Equalized-odds summaries additionally require at least 20 approvals and 20 denials in each group. Unknown/not-applicable and small groups are retained in `fairness_by_group.csv` but excluded from the corresponding gap summary. Undefined rates remain missing. `fairness_summary.json` lists exclusions. Income groups use fixed annual-income boundaries of $50k, $100k, and $200k; missing income stays separate.
+Parity summaries include known groups with at least 100 rows. Equalized-odds summaries additionally require at least 20 approvals and 20 denials. Unknown/not-applicable and small groups remain in detail tables with explicit eligibility flags; undefined rates stay missing. Income bands use fixed $50k/$100k/$200k boundaries. Race uses the primary reported race and incompletely represents multiracial applicants.
 
-![Group predictions and denial recall](figures/fairness_groups.png)
+![Group rates](temporal/figures/fairness_groups.png)
 
-**Implication:** audit differences can indicate that a model reproduces historical disparities. Inspect both erroneous denials and erroneous approvals by group before considering any operational use. Balanced class weights address outcome imbalance, not demographic fairness. These are descriptive estimates without confidence intervals; small-group differences need additional data.
+These are aggregate descriptive comparisons without confidence intervals or causal identification. Geographic, income, census, and lender inputs can act as demographic proxies. Review both incorrect historical denials and approvals. Do not equate historical labels with deserved lending decisions.
 
 ## Interpretation
 
-Permutation importance shuffles each original input in a validation-only sample and measures the loss in ROC-AUC. Error bars are standard deviations across three shuffles, not confidence intervals. Correlated inputs can share or mask importance; associations are not causal explanations.
+Validation permutation importance uses up to 2,000 rows and three shuffles. Top features: `lender_key`, `loan_to_income`, `loan_purpose`, `applicant_income_000s`, `agency_abbr`. Correlated inputs can share or mask importance. Standard deviations across shuffles are not confidence intervals. Associations do not establish causal drivers.
 
-Top measured features: `loan_purpose`, `agency_abbr`, `loan_to_income`, `applicant_income_000s`, `county_name`.
-
-![Feature importance](figures/feature_importance.png)
+![Validation feature importance](figures/feature_importance.png)
 
 ## Limitations and recommendations
 
-1. The data covers one state and 2015. It lacks key underwriting variables such as credit score, verified debt-to-income, and loan-to-value. Collect appropriate additional predecision data before expanding scope.
-2. A stratified random split estimates same-population performance, not future-year, unseen-lender, or other-state generalization. Validate on later years and held-out lenders before any deployment.
-3. Outcomes encode historical institutional decisions and possible bias. They are not ground truth for repayment ability. Excluding protected inputs does not remove demographic proxies.
-4. Hyperparameter search is deliberately bounded. Expand training-only CV if warranted; use a fresh test set for later development after reviewing these test results.
-5. The model outputs scores, not guaranteed calibrated probabilities. Evaluate calibration and choose costs/thresholds with domain stakeholders before using scores to make decisions.
-6. This repository delivers a reproducible research pipeline and report. It does not implement an automatic approval service, adverse-action explanations, or production monitoring.
+1. Both years cover New York and are old. One separate-year evaluation does not establish present-day, nationwide, or arbitrary unseen-lender performance.
+2. HMDA lacks credit scores, verified debt-to-income, loan-to-value, and other important underwriting factors. Historical labels can encode institutional bias.
+3. Model and threshold selection use 2015 validation. The reused 2015 holdout is exploratory in version 2. The frozen 2016 evaluation provides separate-year evidence and must not become an iterative tuning target.
+4. Scores are not guaranteed calibrated probabilities. A threshold that optimizes balanced accuracy need not match stakeholder costs or demographic parity.
+5. Lender identity improves prediction of historical behavior but can increase reliance on institutional disparities. Audit group error rates and test unseen-lender segments before considering broader use.
+6. The repository supplies a research model, audit, reproducible commands, and presentation. Operational lending decisions, adverse-action explanations, and live monitoring remain outside scope.
 
-## Reproduce and inspect
+## Reproduce and hand off
 
-See the repository README for installation and commands. Machine-readable metrics, CV tables, group counts, feature importance, and a model card accompany this report. The model and preprocessor are saved together under `artifacts/model.joblib`; generated model/data files are not committed.
+Run `python -m fair_lending.train`. It downloads/caches 2015 training and separate 2016 evaluation data. Supply `--data` and `--temporal-data` for local CSV files. `--skip-temporal` supports smoke runs but does not establish the AUC target. The saved `artifacts/model.joblib` contains the exact tested preprocessing, classifier, threshold, and metadata. Data/model artifacts are ignored by Git. See README for inference, tests, and project-board handoff.
 
-## References
-
-- [HMDA record codes](https://files.consumerfinance.gov/hmda-historic-data-dictionaries/lar_record_codes.pdf)
-- [scikit-learn: common pitfalls and leakage](https://scikit-learn.org/stable/common_pitfalls.html)
-- [Fairlearn: assessment metrics](https://fairlearn.org/main/user_guide/assessment/common_fairness_metrics.html)
+Sources: [CFPB historical data](https://www.consumerfinance.gov/data-research/hmda/historic-data/), [HMDA code sheet](https://files.consumerfinance.gov/hmda-historic-data-dictionaries/lar_record_codes.pdf), [scikit-learn TargetEncoder](https://scikit-learn.org/stable/modules/generated/sklearn.preprocessing.TargetEncoder.html).
